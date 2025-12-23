@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Copy Lookup Decoding (CLD) — PDF → Markdown Visual Explainer</title>
+  <link rel="stylesheet" href="assets/style.css" />
+
+  <!-- KaTeX -->
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
+
+  <!-- D3 -->
+  <script src="https://cdn.jsdelivr.net/npm/d3@7"></script>
+
+  <!-- (선택) PDF.js: 브라우저에서 PDF 텍스트 추출을 원하면 사용 -->
+  <script src="https://cdn.jsdelivr.net/npm/pdfjs-dist@4.4.168/build/pdf.min.js"></script>
+
+  <script defer src="assets/data.js"></script>
+  <script defer src="assets/app.js"></script>
+</head>
+<body>
+  <header class="container hero">
+    <div class="hero-text">
+      <h1>Accelerating PDF → Markdown<br/>through Copy Lookup Decoding (CLD)</h1>
+      <p class="lead">
+        PDF에서 “그대로 복사 가능한 텍스트”를 후보로 제안하고,
+        모델은 검증만 해서 채택하는 방식으로 end-to-end 변환을 가속.
+        (mPLD/CLD, CTI, topping, 실험 표 1~3)
+      </p>
+      <div class="pill-row">
+        <a class="pill" href="#overview">요약</a>
+        <a class="pill" href="#pipeline">PLD→CLD</a>
+        <a class="pill" href="#cti">CTI 데모</a>
+        <a class="pill" href="#topping">topping 데모</a>
+        <a class="pill" href="#results">실험</a>
+        <a class="pill" href="#try">Try it</a>
+      </div>
+
+      <div class="meta">
+        arXiv:2512.18122 (v1, 19 Dec 2025) · code: Fireblossom/CopyLookup
+      </div>
+    </div>
+
+    <div class="hero-card">
+      <h2 class="card-title">한 장 그림으로 이해</h2>
+      <div class="mini-grid">
+        <div class="mini">
+          <div class="mini-title">Pipeline 오류 전파</div>
+          <img class="img" src="assets/fig1_like.png" alt="Fig.1-like schematic"/>
+        </div>
+        <div class="mini">
+          <div class="mini-title">CTI(DELETE 마스킹)</div>
+          <img class="img" src="assets/fig2_like.png" alt="Fig.2-like schematic"/>
+        </div>
+      </div>
+      <p class="caption">
+        논문 Fig.1은 pipeline 누적 오류, Fig.2는 DELETE(수식/페이지번호 등) 마스킹 예시를 보여줍니다. :contentReference[oaicite:20]{index=20}
+      </p>
+    </div>
+  </header>
+
+  <main class="container">
+    <section id="overview" class="section">
+      <h2>꼼꼼 요약</h2>
+      <div class="grid2">
+        <div class="card">
+          <h3>무엇을 제안하나?</h3>
+          <ul class="small">
+            <li>mPLD: 후보를 “프롬프트”가 아니라 “PDF 페이지 텍스트”에서 뽑도록 수정 :contentReference[oaicite:21]{index=21}</li>
+            <li>CLD: (1) CTI로 copyable span만 KEEP, (2) 후보 탐색을 읽는 순서에 맞게 개선(topping) :contentReference[oaicite:22]{index=22}</li>
+            <li>plug-and-play: fine-tuning 없이도(백본 모델 그대로) assisted generation으로 가속 :contentReference[oaicite:23]{index=23}</li>
+          </ul>
+        </div>
+        <div class="card">
+          <h3>핵심 수치</h3>
+          <div class="kpi">
+            <div>
+              <div class="kpi-label">Max speedup</div>
+              <div class="kpi-value">1.70×</div>
+              <div class="small muted">Qwen2-VL + CLD (Quantum Physics) :contentReference[oaicite:24]{index=24}</div>
+            </div>
+            <div>
+              <div class="kpi-label">CTI F1 (token/span)</div>
+              <div class="kpi-value">0.985 / 0.988</div>
+              <div class="small muted">+0.03s/page overhead :contentReference[oaicite:25]{index=25}</div>
+            </div>
+            <div>
+              <div class="kpi-label">Quality loss</div>
+              <div class="kpi-value">0%</div>
+              <div class="small muted">mPLD/CLD 모두 lossless :contentReference[oaicite:26]{index=26}</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="pipeline" class="section">
+      <h2>PLD → mPLD → CLD (흐름 시각화)</h2>
+      <div class="card">
+        <svg id="flowSvg" viewBox="0 0 980 280" aria-label="flow diagram"></svg>
+        <p class="small muted">
+          PLD는 “입력 프롬프트”에서 후보를 복사하지만, mPLD는 “PDF 텍스트 전체”로 소스를 바꿉니다. CLD는 CTI와 topping으로 후보 품질과 탐색 위치 문제를 개선합니다. :contentReference[oaicite:27]{index=27}
+        </p>
+      </div>
+    </section>
+
+    <section id="cti" class="section">
+      <h2>CTI 데모: 무엇을 복사 후보에서 제외해야 하나?</h2>
+      <div class="grid2">
+        <div class="card">
+          <h3>KEEP/DELETE 토글(샘플 페이지)</h3>
+          <p class="small">
+            논문은 “문단 텍스트는 copyable, 수식/표/그림/헤더·푸터/페이지번호는 non-copyable”이라는 직관을 사용합니다. :contentReference[oaicite:28]{index=28}
+          </p>
+          <div id="ctiCanvas" class="cti-canvas"></div>
+          <div class="toggle-row">
+            <label><input type="checkbox" id="maskMath" checked> 수식/표/그림 DELETE</label>
+            <label><input type="checkbox" id="maskHeaderFooter" checked> 헤더/푸터/페이지번호 DELETE</label>
+            <label><input type="checkbox" id="maskNoise" checked> 잡음(span 깨짐) DELETE</label>
+          </div>
+          <div class="note" id="ctiNote"></div>
+        </div>
+
+        <div class="card">
+          <h3>(선택) PDF 업로드 → 텍스트 추출</h3>
+          <p class="small muted">
+            브라우저에서 PDF.js로 “텍스트만” 뽑아 간단한 span 리스트로 보여줍니다(레이아웃 학습은 하지 않음).
+            논문 CTI(ERNIE Layout+LoRA)는 서버/학습이 필요하지만, 여기서는 체험용입니다. :contentReference[oaicite:29]{index=29}
+          </p>
+          <input type="file" id="pdfFile" accept="application/pdf" />
+          <button id="extractBtn">PDF 텍스트 추출</button>
+          <textarea id="pdfText" class="mono" rows="8" placeholder="추출된 텍스트가 여기에 표시됩니다"></textarea>
+        </div>
+      </div>
+    </section>
+
+    <section id="topping" class="section">
+      <h2>Candidate Generation + topping 데모</h2>
+      <div class="grid2">
+        <div class="card">
+          <h3>span 리스트와 ‘현재 읽는 위치’</h3>
+          <p class="small">
+            CLD는 span을 앞에서부터 검사하다가 매칭이 일어나면, 현재 span과 이후 span을 앞으로 끌어오는 topping으로 읽는 순서에 동기화합니다. :contentReference[oaicite:30]{index=30}
+          </p>
+          <div class="controls">
+            <div class="control">
+              <label>n-gram 길이 n: <span id="ngramVal"></span></label>
+              <input id="ngram" type="range" min="2" max="8" value="4" />
+            </div>
+            <div class="control">
+              <label>모드</label>
+              <select id="modeSel">
+                <option value="pld">PLD(프롬프트 소스)</option>
+                <option value="mpld">mPLD(PDF 텍스트 소스)</option>
+                <option value="cld" selected>CLD(CTI+topping)</option>
+              </select>
+            </div>
+          </div>
+          <button id="stepBtn">한 스텝 실행</button>
+          <button id="resetBtn">리셋</button>
+          <div class="note" id="toppingNote"></div>
+        </div>
+
+        <div class="card">
+          <h3>토큰 채택 애니메이션</h3>
+          <div class="two-col">
+            <div>
+              <div class="mini-title">source spans</div>
+              <div id="spanList" class="mono box"></div>
+            </div>
+            <div>
+              <div class="mini-title">generated (simulated verify)</div>
+              <div id="genBox" class="mono box"></div>
+            </div>
+          </div>
+          <p class="small muted">
+            실제 모델 검증 대신, “ground-truth Markdown”과 비교해 후보 토큰을 채택/거부하는 시뮬레이터입니다(assisted generation이 lossless라는 성질을 체험). :contentReference[oaicite:31]{index=31}
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <section id="results" class="section">
+      <h2>실험 결과 시각화(표 1~3)</h2>
+      <div class="grid2">
+        <div class="card">
+          <h3>표 1: speed up</h3>
+          <div class="controls">
+            <div class="control">
+              <label>Dataset</label>
+              <select id="dsSel">
+                <option value="arxiv">arXiv</option>
+                <option value="econ">Economics</option>
+                <option value="qphy">Quantum Physics</option>
+              </select>
+            </div>
+          </div>
+          <svg id="speedSvg" viewBox="0 0 760 260"></svg>
+          <p class="small muted">CLD 최대 1.70×까지 보고. :contentReference[oaicite:32]{index=32}</p>
+        </div>
+
+        <div class="card">
+          <h3>표 2/3: ablation & quality</h3>
+          <svg id="ablSvg" viewBox="0 0 760 260"></svg>
+          <div class="note" id="qualityNote"></div>
+          <p class="small muted">
+            CTI/CG 조합이 가장 빠르고, 품질 손실은 0%로 보고됩니다. :contentReference[oaicite:33]{index=33}
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <section id="try" class="section">
+      <h2>Try it: 내 텍스트로 “복사 후보 + 검증” 체험</h2>
+      <div class="card">
+        <p class="small">
+          아래에 (1) PDF에서 추출된 텍스트(또는 임의 텍스트)를 source로, (2) 목표 Markdown을 ground-truth로 넣고,
+          PLD/mPLD/CLD의 “후보 복사”가 얼마나 토큰을 한 번에 진전시키는지 체험할 수 있습니다.
+        </p>
+
+        <div class="grid2">
+          <div>
+            <div class="mini-title">source text (PDF text)</div>
+            <textarea id="srcInput" rows="10" class="mono" placeholder="여기에 PDF 텍스트를 붙여넣기"></textarea>
+          </div>
+          <div>
+            <div class="mini-title">ground-truth Markdown</div>
+            <textarea id="gtInput" rows="10" class="mono" placeholder="여기에 목표 Markdown을 붙여넣기"></textarea>
+          </div>
+        </div>
+
+        <div class="controls" style="margin-top:10px">
+          <button id="loadSampleBtn">샘플 로드</button>
+          <button id="runBatchBtn">20스텝 자동 실행</button>
+        </div>
+        <div class="note" id="batchNote"></div>
+      </div>
+    </section>
+
+    <footer class="footer">
+      <p class="small muted">
+        Original paper: arXiv:2512.18122. Codebase link is provided in the paper. :contentReference[oaicite:34]{index=34}
+      </p>
+    </footer>
+  </main>
+</body>
+</html>
